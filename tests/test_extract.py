@@ -12,6 +12,8 @@ Mocks external HTTP interactions to verify:
 """
 
 import json
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 from unittest.mock import MagicMock, patch
 import pytest
 import requests
@@ -56,6 +58,40 @@ def test_fetch_city_rate_limit_with_retry_after(test_config, sample_live_respons
         result = extractor.fetch_city_data("Mumbai", 19.0760, 72.8777)
         assert mock_get.call_count == 2
         assert result["_metadata"]["city"] == "Mumbai"
+
+
+def test_fetch_city_rate_limit_with_http_date_retry_after(test_config, sample_live_response_payload):
+    """Verifies that HTTP 429 handles future HTTP-date Retry-After headers."""
+    extractor = AQIExtractor(test_config)
+    future_dt = datetime.now(timezone.utc) + timedelta(seconds=5)
+
+    resp_429 = MagicMock()
+    resp_429.status_code = 429
+    resp_429.headers = {"Retry-After": format_datetime(future_dt, usegmt=True)}
+
+    resp_200 = MagicMock()
+    resp_200.status_code = 200
+    resp_200.json.return_value = sample_live_response_payload
+    resp_200.raise_for_status.return_value = None
+
+    with patch.object(extractor.session, "get", side_effect=[resp_429, resp_200]) as mock_get, \
+         patch("aqi_pipeline.extract.time.sleep") as mock_sleep:
+        result = extractor.fetch_city_data("Mumbai", 19.0760, 72.8777)
+        assert mock_get.call_count == 2
+        assert result["_metadata"]["city"] == "Mumbai"
+        mock_sleep.assert_called_once()
+        sleep_arg = mock_sleep.call_args[0][0]
+        assert 3.0 <= sleep_arg <= 6.0
+
+
+def test_parse_retry_after_past_http_date_and_invalid_fallback(test_config):
+    """Verifies past HTTP-dates clamp to 0.0 and malformed headers fall back to backoff."""
+    extractor = AQIExtractor(test_config)
+
+    assert extractor._parse_retry_after("Wed, 21 Oct 2015 07:28:00 GMT", attempt=1) == 0.0
+    assert extractor._parse_retry_after("not-a-valid-header", attempt=1) == test_config.backoff_factor
+    assert extractor._parse_retry_after("-5", attempt=2) == test_config.backoff_factor * 2
+    assert extractor._parse_retry_after(None, attempt=1) == test_config.backoff_factor
 
 
 def test_fetch_city_5xx_server_error_retry(test_config, sample_live_response_payload):

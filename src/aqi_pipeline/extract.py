@@ -13,8 +13,10 @@ Handles resilient HTTP data extraction from the air quality provider with:
 from __future__ import annotations
 import json
 import logging
+import math
 import time
 from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 import requests
@@ -39,6 +41,40 @@ class AQIExtractor:
     def _calc_backoff(self, attempt: int) -> float:
         """Calculates exponential backoff delay for a given attempt."""
         return float(self.config.backoff_factor * (2 ** (attempt - 1)))
+
+    def _parse_retry_after(self, header_value: Optional[str], attempt: int) -> float:
+        """
+        Parse the HTTP Retry-After header (delay-seconds or HTTP-date format).
+
+        Falls back to exponential backoff if the header is missing, negative, or invalid.
+        Past HTTP-dates clamp to 0.0 seconds.
+        """
+        if not header_value:
+            return self._calc_backoff(attempt)
+
+        raw = header_value.strip()
+        if not raw:
+            return self._calc_backoff(attempt)
+
+        try:
+            delay = float(raw)
+            if math.isfinite(delay) and delay >= 0.0:
+                return delay
+            return self._calc_backoff(attempt)
+        except ValueError:
+            pass
+
+        try:
+            retry_dt = parsedate_to_datetime(raw)
+            if retry_dt is not None:
+                if retry_dt.tzinfo is None:
+                    retry_dt = retry_dt.replace(tzinfo=timezone.utc)
+                delay = (retry_dt - datetime.now(timezone.utc)).total_seconds()
+                return max(0.0, delay)
+        except (TypeError, ValueError, OverflowError):
+            pass
+
+        return self._calc_backoff(attempt)
 
     def fetch_city_data(self, city_name: str, latitude: float, longitude: float) -> Dict[str, Any]:
         """
@@ -69,7 +105,7 @@ class AQIExtractor:
 
                 if response.status_code == 429:
                     hdr = response.headers.get("Retry-After")
-                    sleep_time = float(hdr) if hdr and hdr.isdigit() else self._calc_backoff(attempt)
+                    sleep_time = self._parse_retry_after(hdr, attempt)
                     self.logger.warning(f"Rate limited (429) for {city_name}. Backing off {sleep_time:.2f}s...")
                     time.sleep(sleep_time)
                     continue
