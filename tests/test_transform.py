@@ -172,3 +172,27 @@ def test_us_aqi_category_mapping():
     assert AQITransformer.get_us_aqi_category(250) == "Very Unhealthy"
     assert AQITransformer.get_us_aqi_category(350) == "Hazardous"
     assert AQITransformer.get_us_aqi_category(None) == "Unavailable"
+    assert AQITransformer.get_us_aqi_category(float("nan")) == "Unavailable"
+    assert AQITransformer.get_us_aqi_category(float("inf")) == "Unavailable"
+
+
+@pytest.mark.parametrize("bad_value", [float("nan"), "nan", float("inf"), "inf", float("-inf"), "-inf"])
+def test_non_finite_pollutant_quarantined(test_config, bad_value):
+    """NaN and Inf values must be rejected explicitly as non-finite and quarantined."""
+    payload = {
+        "_metadata": {"city": "Lucknow"},
+        "latitude": 26.8467,
+        "longitude": 80.9462,
+        "current": {
+            "time": "2026-10-15T12:00",
+            "pm2_5": bad_value,
+            "pm10": 70.0,
+            "us_aqi": 80,
+        },
+    }
+    transformer = AQITransformer(test_config)
+    record, quarantine = transformer.transform_single(payload)
+
+    assert record is None
+    assert isinstance(quarantine, QuarantineRecord)
+    assert "not a finite number" in quarantine.rejection_reason

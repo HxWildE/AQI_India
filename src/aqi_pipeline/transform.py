@@ -17,6 +17,7 @@ Key Principles:
 from __future__ import annotations
 import json
 import logging
+import math
 from dataclasses import dataclass, asdict
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -125,6 +126,9 @@ class AQITransformer:
         except (ValueError, TypeError):
             return False, None, f"{name} is not numeric ({raw_value})"
 
+        if not math.isfinite(val):
+            return False, None, f"{name} is not a finite number ({raw_value})"
+
         bounds = POLLUTANT_VALIDATION_BOUNDS.get(name, {"min": 0.0, "max": 100000.0})
         if val < bounds["min"]:
             return False, None, f"{name} ({val}) is negative, below minimum {bounds['min']}"
@@ -139,7 +143,7 @@ class AQITransformer:
         Determines air quality advisory category based on US EPA AQI standard.
         Note: Clearly distinguished from Indian CPCB National AQI.
         """
-        if aqi is None:
+        if aqi is None or not math.isfinite(aqi):
             return "Unavailable"
         if aqi <= 50:
             return "Good"
